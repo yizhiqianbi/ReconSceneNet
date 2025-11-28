@@ -1,0 +1,128 @@
+---
+- hosts: all
+  gather_facts: no
+  vars:
+    python_path: "{{ conda_root }}/envs/{{ env_name }}/bin/python"
+  tasks:
+    - name: Kill all LASA1M Python processes (including multiprocessing children)
+      shell: |
+        # 1. 先杀主进程（pipeline.py）
+        pkill -f "pipeline.py" || true
+        
+        # 2. 杀所有 LASA1M 环境的 Python 进程
+        pkill -f "{{ conda_root }}/envs/{{ env_name }}/bin/python" || true
+        
+        # 3. 等待进程退出
+        sleep 2
+        
+        # 4. 强制杀死所有残留的 multiprocessing spawn 子进程
+        pkill -9 -f "multiprocessing.spawn" || true
+        pkill -9 -f "{{ conda_root }}/envs/{{ env_name }}/bin/python" || true
+        
+        # 5. 再次等待
+        sleep 1
+        
+        # 6. 最终确认：杀死所有相关进程
+        ps aux | grep "{{ conda_root }}/envs/{{ env_name }}/bin/python" | grep -v grep | awk '{print $2}' | xargs -r kill -9 || true
+        
+        echo "All LASA1M processes killed"
+      args:
+        executable: /bin/bash
+      register: kill_result
+      failed_when: false
+
+    - name: Kill GPU compute processes detected by nvidia-smi
+      shell: |
+        if ! command -v nvidia-smi >/dev/null 2>&1; then
+          echo "nvidia-smi not available; skip GPU process sweep"
+          exit 0
+        fi
+
+        max_attempts=5
+        attempt=0
+        cleared=0
+
+        while [ $attempt -lt $max_attempts ]; do
+          raw=$(nvidia-smi --query-compute-apps=pid --format=csv,noheader,nounits 2>/dev/null | tr -d '\r')
+          pids=$(echo "$raw" | awk '/^[0-9]+$/ {print $1}' | sort -u)
+
+          if [ -z "$pids" ]; then
+            if [ $attempt -eq 0 ]; then
+              echo "No GPU compute processes reported by nvidia-smi"
+            else
+              echo "GPU compute processes cleared after $attempt attempt(s)"
+            fi
+            cleared=1
+            break
+          fi
+
+          echo "Attempt $((attempt + 1)) killing GPU processes: $pids"
+          for pid in $pids; do
+            kill "$pid" 2>/dev/null || true
+          done
+          sleep 1
+
+          for pid in $pids; do
+            if kill -0 "$pid" 2>/dev/null; then
+              kill -9 "$pid" 2>/dev/null || true
+            fi
+          done
+
+          sleep 1
+          attempt=$((attempt + 1))
+        done
+
+        if [ $cleared -eq 0 ]; then
+          echo "Warning: GPU process sweep exhausted $max_attempts attempts; residual processes may remain"
+        fi
+      args:
+        executable: /bin/bash
+      register: gpu_pid_kill_result
+      failed_when: false
+
+    - name: Verify no LASA1M processes remain
+      shell: |
+        remaining=$(ps aux | grep "{{ conda_root }}/envs/{{ env_name }}/bin/python" | grep -v grep | wc -l)
+        if [ $remaining -gt 0 ]; then
+          echo "Warning: $remaining processes still running"
+          ps aux | grep "{{ conda_root }}/envs/{{ env_name }}/bin/python" | grep -v grep
+        else
+          echo "All processes successfully killed"
+        fi
+      register: verify_result
+      changed_when: false
+      failed_when: false
+
+    - name: Reset GPUs 0-3 to clear residual VRAM
+      shell: |
+        if ! command -v nvidia-smi >/dev/null 2>&1; then
+          echo "nvidia-smi not available; skip GPU reset"
+          exit 0
+        fi
+
+        for gpu in 0 1 2 3; do
+          echo "[GPU $gpu] checking running processes..."
+          procs=$(nvidia-smi --query-compute-apps=pid --format=csv,noheader,nounits -i "$gpu" 2>/dev/null | tr -d '\r' | awk '/^[0-9]+$/ {print $1}' | sort -u | paste -sd',' -)
+          if [ -n "$procs" ]; then
+            echo "[GPU $gpu] processes still present ($procs); skip reset"
+            continue
+          fi
+          echo "[GPU $gpu] attempting memory reset"
+          nvidia-smi --gpu-reset -i "$gpu" && echo "[GPU $gpu] reset OK" || echo "[GPU $gpu] reset failed or unsupported"
+        done
+      args:
+        executable: /bin/bash
+      register: gpu_reset_result
+      failed_when: false
+
+    - name: Display verification result
+      debug:
+        msg: "{{ verify_result.stdout_lines }}"
+
+    - name: Display GPU process sweep summary
+      debug:
+        msg: "{{ gpu_pid_kill_result.stdout_lines | default(['GPU sweep task skipped']) }}"
+
+    - name: Display GPU reset summary
+      debug:
+        msg: "{{ gpu_reset_result.stdout_lines | default(['GPU reset task skipped']) }}"

@@ -1,0 +1,29 @@
+- name: 在共享目录下解压 tar（分片并行）
+  hosts: targets
+  gather_facts: false
+  become: no   # 若目标目录在 /root 下，改成 yes 并设置 become_method
+
+  vars:
+    host_list: "{{ ansible_play_hosts | sort }}"
+    host_index: "{{ host_list.index(inventory_hostname) | int }}"
+    host_count: "{{ host_list | length | int }}"
+
+  tasks:
+    - name: 查找 .tar
+      find:
+        paths: /root/public_data/CA-1M/val   # 若无权限，改到可写目录
+        patterns: "*.tar"
+        recurse: no
+      register: tar_files
+
+    - name: 幂等地解压（按索引分片）
+      ansible.builtin.unarchive:
+        src: "{{ item.path }}"
+        dest: /root/public_data/CA-1M/val
+        remote_src: yes
+        creates: "{{ item.path | regex_replace('\\.tar$', '') }}"
+      loop: "{{ tar_files.files | sort(attribute='path') }}"
+      loop_control:
+        index_var: idx
+      when: "((idx | int) % (host_count | int)) == (host_index | int)"
+      throttle: 9   # 可按 I/O 调小/调大并发

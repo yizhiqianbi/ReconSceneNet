@@ -1,0 +1,29 @@
+# Build
+build/
+build_/
+*.so
+*.pyc
+*.pyo
+__pycache__/
+*.egg-info/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+
+
+push.sh
+
+# PyTorch
+*.pt
+
+# TMP
+creadme.md
+TMP/
+tmp/
+tmp.py
+
+test_issue/
+
+turboreg_python

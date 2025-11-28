@@ -1,0 +1,1 @@
+ ansible-playbook -i '/root/csz/code/Lasa1M/PreProcess/ansible/inventory/hosts.ini' '/root/csz/code/Lasa1M/PreProcess/ansible/site.yml' -vv -f 10

@@ -1,0 +1,144 @@
+# - name: Cleanup previous runs and prepare environment
+#   shell: |
+#     set -e
+#     echo "Cleaning previous ansible tmp and pipeline processes..."
+#     pkill -f "pipeline.py" || true
+#     # do NOT kill ansible-playbook itself to avoid killing current session
+#     # pkill -f "ansible-playbook" || true
+#     rm -rf /root/.ansible/tmp/* || true
+#     # avoid deleting current user's ~/.ansible/tmp used by this run
+#     # rm -rf ~/.ansible/tmp/* || true
+#     echo "Cleanup done."
+#   args:
+#     executable: /bin/bash
+#   ignore_errors: true
+
+- name: Try activate target env if exists
+  shell: |
+    set -e
+    eval "$( {{ conda_root }}/bin/conda shell.bash hook 2>/dev/null )" || \
+    { [ -f "{{ conda_root }}/etc/profile.d/conda.sh" ] && source "{{ conda_root }}/etc/profile.d/conda.sh"; }
+    if conda env list | awk '{print $1}' | grep -qx "{{ env_name }}"; then
+      conda activate "{{ env_name }}"
+      echo "Activated: ${CONDA_DEFAULT_ENV}"
+      python -V || true
+    else
+      echo "[warn] env '{{ env_name }}' not found, skip"
+    fi
+    echo "Activated: ${CONDA_DEFAULT_ENV}"
+    
+    # Export CUDA env and show status
+    export CUDA_DEVICE_ORDER=PCI_BUS_ID
+    export CUDA_VISIBLE_DEVICES={{ cuda_visible_devices | default('') }}
+    echo "CUDA env: order=$CUDA_DEVICE_ORDER visible=$CUDA_VISIBLE_DEVICES"
+    which nvidia-smi && nvidia-smi -L || echo "nvidia-smi not available"
+
+
+    # 显示可用内存
+    echo "Available memory:"
+    free -h
+    echo "Starting pipeline..."
+
+    cd /root/csz/code/Lasa1M/PreProcess/ansible
+    
+    # 将可能的列表变量 gpus 渲染为逗号分隔字符串
+    {% set _gpus = gpus | default('') %}
+    {% if _gpus is sequence and (_gpus is not string) %}
+    {% set _gpus_str = _gpus | join(',') %}
+    {% else %}
+    {% set _gpus_str = _gpus %}
+    {% endif %}
+    {% set _gpus_clean = _gpus_str | regex_replace('\\[|\\]|\\s', '') %}
+
+
+
+    # 执行流水线，根据变量 stages 传入（支持 pcd/raw_jpg/sam/ca1m_filter/vlm/vlm_fixture/filter_ds）
+    {% set _stages = stages | default(sam | default(ca1m_filter | default('pcd'))) %}
+    python /root/csz/code/Lasa1M/PreProcess/ansible/pipeline.py \
+      --base_dir {{ base_dir }} \
+      --stages {{ _stages }} \
+      --scenes_dir {{ scenes_dir }} \
+      --host_index {{ current_host_index }} \
+      --total_hosts {{ total_target_hosts }} {% if _gpus_clean %}\
+      --gpus {{ _gpus_clean }}{% endif %} {% if config is defined and config %}\
+      --config {{ config }}{% endif %}\
+      --extract_from {{ extract_from }} \
+      --extract_to {{ extract_to }} \
+      --ca1m_filter_scenes_dir {{ ca1m_filter_scenes_dir }} \
+      --ca1m_filter_ram_ckpt {{ ca1m_filter_ram_ckpt }} \
+      --ca1m_filter_gdino_cfg {{ ca1m_filter_gdino_cfg }} \
+      --ca1m_filter_gdino_weights {{ ca1m_filter_gdino_weights }} \
+      --ca1m_filter_sample_ratio {{ ca1m_filter_sample_ratio }} \
+      --ca1m_filter_max_per_image {{ ca1m_filter_max_per_image }} \
+      --ca1m_filter_gdino_box_thr {{ ca1m_filter_gdino_box_thr }} \
+      --ca1m_filter_gdino_text_thr {{ ca1m_filter_gdino_text_thr }} \
+      --ca1m_filter_iou_thr {{ ca1m_filter_iou_thr }} \
+      --ca1m_filter_log_every {{ ca1m_filter_log_every }} \
+      --ca1m_filter_exclude_cats "{{ ca1m_filter_exclude_cats }}" \
+      --ca1m_filter_procs_per_gpu {{ ca1m_filter_procs_per_gpu | default(1) }} \
+      --vlm_scenes_dir {{ vlm_scenes_dir | default(extract_to) }} \
+      --vlm_model_id {{ vlm_model_id | default('Qwen/Qwen2.5-VL-7B-Instruct') }} \
+      --vlm_device {{ vlm_device | default('cuda') }} \
+      --vlm_out_dir_name {{ vlm_out_dir_name | default('vlm_eval') }} \
+      --vlm_mask_source {{ vlm_mask_source | default('d_818_geo_fused_masks') }} \
+      --vlm_max_images {{ vlm_max_images | default(20) }} {% if vlm_prompt_file is defined and vlm_prompt_file %}\
+      --vlm_prompt_file {{ vlm_prompt_file }}{% endif %}
+      \
+      --vlm_fixture_scenes_dir {{ vlm_scenes_dir | default(extract_to) }} \
+      --vlm_fixture_model_id {{ vlm_model_id | default('Qwen/Qwen2.5-VL-7B-Instruct') }} \
+      --vlm_fixture_device {{ vlm_device | default('cuda') }} \
+      --vlm_fixture_out_dir_name {{ vlm_out_dir_name | default('vlm_eval') }} \
+      --vlm_fixture_src_subdir {{ vlm_fixture_src_subdir | default('masked_image') }} \
+      --vlm_fixture_dest_subdir {{ vlm_fixture_dest_subdir | default('masked_image_nofix') }} {% if vlm_fixture_prompt_file is defined and vlm_fixture_prompt_file %}\
+      --vlm_fixture_prompt_file {{ vlm_fixture_prompt_file }}{% endif %}
+      --pcd_procs_per_gpu {{ pcd_procs_per_gpu | default(4) }} \
+      {% if 'get_view' in _stages %}
+      --gv_scenes_dir {{ gv_scenes_dir | default(extract_to) }} \
+      --gv_mask_source {{ gv_mask_source | default('sam_mask_sam2') }} \
+      --gv_min_coverage {{ gv_min_coverage | default(4.0) }} \
+      --gv_max_coverage {{ gv_max_coverage | default(70.0) }} \
+      --gv_max_edge_pixels {{ gv_max_edge_pixels | default(20) }} \
+      --gv_single_component_only {{ gv_single_component_only | default(true) }} \
+      --gv_max_images_after {{ gv_max_images_after | default(10) }} \
+      --gv_rebuild_masked {{ gv_rebuild_masked | default(false) }} \
+      {% endif %}
+      {% if 'filter_ds' in _stages %}
+      --fds_scenes_dir {{ fds_scenes_dir | default(extract_to) }} \
+      --fds_min_pixels {{ fds_min_pixels | default(1000) }} \
+      --fds_max_fill_ratio {{ fds_max_fill_ratio | default(0.6) }} \
+      --fds_min_views {{ fds_min_views | default(3) }} \
+      --fds_max_views {{ fds_max_views | default(15) }} \
+      --fds_batch_size {{ fds_batch_size | default(8) }} \
+      --fds_model {{ fds_model | default('doubao-seed-1-6-vision-250815') }} {% if fds_base_url is defined and fds_base_url %}\
+      --fds_base_url {{ fds_base_url }}{% endif %} {% if fds_api_key is defined and fds_api_key %}\
+      --fds_api_key {{ fds_api_key }}{% endif %} {% if fds_dry_run | default(false) %}\
+      --fds_dry_run{% endif %} \
+      --fds_workers {{ fds_workers | default(8) }} {% if fds_mask_src_rel is defined and fds_mask_src_rel %}\
+      --fds_mask_src_rel {{ fds_mask_src_rel }}{% endif %} {% if fds_eval_only | default(false) %}\
+      --fds_eval_only{% endif %}
+      {% endif %}
+      {% if 'reconviagen' in _stages %}
+      --reconviagen_scenes_dir {{ reconviagen_scenes_dir | default(extract_to) }} \
+      --reconviagen_seed {{ reconviagen_seed | default(0) }} \
+      --reconviagen_ss_guidance_strength {{ reconviagen_ss_guidance_strength | default(7.5) }} \
+      --reconviagen_ss_sampling_steps {{ reconviagen_ss_sampling_steps | default(30) }} \
+      --reconviagen_slat_guidance_strength {{ reconviagen_slat_guidance_strength | default(3.0) }} \
+      --reconviagen_slat_sampling_steps {{ reconviagen_slat_sampling_steps | default(12) }} \
+      --reconviagen_multiimage_algo {{ reconviagen_multiimage_algo | default('multidiffusion') }} \
+      --reconviagen_refine {{ reconviagen_refine | default('Yes') }} \
+      --reconviagen_registration_num_frames {{ reconviagen_registration_num_frames | default(30) }} \
+      --reconviagen_trellis_stage1_lr {{ reconviagen_trellis_stage1_lr | default(0.1) }} \
+      --reconviagen_trellis_stage1_start_t {{ reconviagen_trellis_stage1_start_t | default(0.6) }} \
+      --reconviagen_trellis_stage2_lr {{ reconviagen_trellis_stage2_lr | default(0.1) }} \
+      --reconviagen_trellis_stage2_start_t {{ reconviagen_trellis_stage2_start_t | default(0.6) }} \
+      --reconviagen_mesh_simplify {{ reconviagen_mesh_simplify | default(0.95) }} \
+      --reconviagen_texture_size {{ reconviagen_texture_size | default(1024) }} {% if reconviagen_save_gaussian | default(false) %}\
+      --reconviagen_save_gaussian{% endif %}
+      {% endif %}
+      
+  args:
+    executable: /bin/bash
+  register: target_check
+  changed_when: false
+  async: 432000  # 120小时超时
+  poll: 120      # 每30秒检查一次

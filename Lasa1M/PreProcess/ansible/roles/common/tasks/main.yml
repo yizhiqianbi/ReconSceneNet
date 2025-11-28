@@ -1,0 +1,58 @@
+- name: Ensure base packages
+  become: true
+  package:
+    name:
+      - python3
+      - python3-pip
+      - python3-venv
+      - rsync
+    state: present
+  tags: [deps]
+
+- name: Create venv when enabled
+  command: "python3 -m venv {{ venv_path }}"
+  when: use_venv and (venv_path | length > 0)
+  args:
+    creates: "{{ venv_path }}/bin/activate"
+  tags: [deps]
+
+- name: Install pip packages when provided
+  pip:
+    name: "{{ pip_requirements }}"
+    virtualenv: "{{ venv_path if use_venv and (venv_path | length > 0) else omit }}"
+  when: pip_requirements | length > 0
+  tags: [deps]
+
+
+
+- name: Install system libs for OpenCV/Open3D
+  become: true
+  package:
+    name:
+      - libgl1
+      - libglib2.0-0
+    state: present
+  tags: [deps]
+
+## Conda 路径保留但默认关闭 use_conda，以下为 pip + venv 方案
+
+- name: Install PyTorch CUDA via pip when enabled
+  shell: |
+    set -e
+    {{ (use_venv and (venv_path|length>0)) | ternary(venv_path + '/bin/pip', 'pip3') }} install --upgrade pip
+    {{ (use_venv and (venv_path|length>0)) | ternary(venv_path + '/bin/pip', 'pip3') }} install --index-url {{ torch_index_url }} torch=={{ torch_version }} torchvision=={{ torchvision_version }}
+  when: torch_use_cuda | default(false)
+  tags: [deps]
+
+- name: Verify venv (import check)
+  shell: "{{ (use_venv and (venv_path|length>0)) | ternary(venv_path + '/bin/python', 'python3') }} -c 'import cv2, open3d, torch; import sys; print(\"OK\", sys.version.split()[0], \"cuda=\", torch.cuda.is_available())'"
+  register: verify_venv
+  changed_when: false
+  failed_when: false
+  tags: [deps]
+
+- name: Show verify output
+  debug:
+    msg: "{{ verify_venv.stdout | default('') }}"
+  tags: [deps]
+

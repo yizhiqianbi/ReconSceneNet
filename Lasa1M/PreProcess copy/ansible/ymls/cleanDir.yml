@@ -1,0 +1,24 @@
+- hosts: targets
+  gather_facts: false
+  become: false
+  strategy: free
+  serial: 5
+  tasks:
+    - name: Find top-level entries under target dir (including hidden)
+      ansible.builtin.find:
+        paths: /root/public_data/CA-1M/CA-1M-ORGANIZED-WITH-OBJID
+        file_type: any
+        recurse: no
+        hidden: yes
+      register: found
+      failed_when: false
+
+    - name: Remove all entries under target dir in batches
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: absent
+      loop: "{{ found.files | default([]) }}"
+      throttle: 3
+
+
+# ansible-playbook -i /root/csz/code/Lasa1M/PreProcess/ansible/inventory/hosts.ini /root/csz/code/Lasa1M/PreProcess/ansible/ymls/cleanDir.yml

@@ -1,0 +1,19 @@
+gradio==4.44.1
+gradio_image_prompter
+diffusers
+transformers==4.49.0
+pydantic==2.10.6
+einops
+# Optional for faster FPS sampling. We provide a PyTorch fallback,
+# so leave this out by default to avoid build issues.
+# torch-cluster
+huggingface_hub
+opencv-python
+trimesh
+omegaconf
+scikit-image
+numpy
+peft
+pytorch-lightning
+open3d
+pymeshlab

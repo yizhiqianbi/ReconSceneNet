@@ -1,0 +1,84 @@
+- hosts: targets
+  gather_facts: true
+  any_errors_fatal: true
+  vars:
+    ansible_python_interpreter: auto_silent
+    # 获取 targets 组中所有主机的列表
+    all_target_hosts: "{{ groups['targets'] }}"
+    # 计算当前主机在列表中的索引
+    # `inventory_hostname` 是当前正在处理的主机名
+    # `all_target_hosts.index(inventory_hostname)` 会得到当前主机的0-indexed索引
+    current_host_index: "{{ all_target_hosts.index(inventory_hostname) }}"
+    # 获取 targets 组中主机的总数
+    total_target_hosts: "{{ groups['targets'] | length }}"
+    
+  tasks:
+    - name: Try activate target env if exists and run pipeline with sharding
+      shell: |
+        set -e
+        eval "$( {{ conda_root }}/bin/conda shell.bash hook 2>/dev/null )" || \
+        { [ -f "{{ conda_root }}/etc/profile.d/conda.sh" ] && source "{{ conda_root }}/etc/profile.d/conda.sh"; }
+        if conda env list | awk '{print $1}' | grep -qx "{{ env_name }}"; then
+          conda activate "{{ env_name }}"
+          echo "Activated: ${CONDA_DEFAULT_ENV}"
+          python -V || true
+        else
+          echo "[warn] env '{{ env_name }}' not found, skip"
+        fi
+        
+        python /root/csz/code/Lasa1M/PreProcess/ansible/pipeline.py \
+          --base_dir {{ base_dir }} \
+          --stages {{ pcd }} \
+          --scenes_dir {{ scenes_dir }} \
+          --raw_jpg_workers {{ raw_jpg_workers | default(8) }} \
+          --skip_existing \
+          --host_index {{ current_host_index }} \
+          --total_hosts {{ total_target_hosts }}
+          
+      args:
+        executable: /bin/bash
+      register: target_check
+      changed_when: false
+
+- name: Try activate target env if exists
+  shell: |
+    set -e
+    eval "$( {{ conda_root }}/bin/conda shell.bash hook 2>/dev/null )" || \
+    { [ -f "{{ conda_root }}/etc/profile.d/conda.sh" ] && source "{{ conda_root }}/etc/profile.d/conda.sh"; }
+    if conda env list | awk '{print $1}' | grep -qx "{{ env_name }}"; then
+      conda activate "{{ env_name }}"
+      echo "Activated: ${CONDA_DEFAULT_ENV}"
+      python -V || true
+    else
+      echo "[warn] env '{{ env_name }}' not found, skip"
+    fi
+    
+    python /root/csz/code/Lasa1M/PreProcess/ansible/pipeline.py \
+      --base_dir {{ base_dir }} \
+      --stages {{ pcd }} \
+      --scenes_dir {{ scenes_dir }} \
+      --raw_jpg_workers {{ raw_jpg_workers | default(8) }} \
+      --skip_existing
+      
+  args:
+    executable: /bin/bash
+  register: target_check
+  changed_when: false
+
+
+
+# - name: Run pipeline
+#   shell: |
+#     python /root/csz/code/Lasa1M/PreProcess/ansible/pipeline.py
+#       --base_dir {{ base_dir }}
+#       --stages {{ extract }}   
+#       --scenes_dir {{ scenes_dir }} 
+#   # args:
+#   #   executable: /bin/bash
+#   register: pipeline_result
+#   changed_when: false
+
+# - name: Debug | pipeline_result
+#   debug:
+#     var: pipeline_result.stdout_lines
+#   tags: [run]

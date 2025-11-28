@@ -1,0 +1,42 @@
+- name: Try activate target env if exists
+  shell: |
+    set -e
+    eval "$( {{ conda_root }}/bin/conda shell.bash hook 2>/dev/null )" || \
+    { [ -f "{{ conda_root }}/etc/profile.d/conda.sh" ] && source "{{ conda_root }}/etc/profile.d/conda.sh"; }
+    if conda env list | awk '{print $1}' | grep -qx "{{ env_name }}"; then
+      conda activate "{{ env_name }}"
+      echo "Activated: ${CONDA_DEFAULT_ENV}"
+      python -V || true
+    else
+      echo "[warn] env '{{ env_name }}' not found, skip"
+    fi
+    echo "Activated: ${CONDA_DEFAULT_ENV}"
+
+    echo "Starting pipeline (mask_vis)..."
+
+    cd /root/csz/code/Lasa1M/PreProcess/ansible
+
+    python /root/csz/code/Lasa1M/PreProcess/ansible/pipeline.py \
+      --base_dir {{ base_dir }} \
+      --stages mask_vis \
+      --scenes_dir {{ scenes_dir }} \
+      --host_index {{ current_host_index }} \
+      --total_hosts {{ total_target_hosts }} {% if config is defined and config %}\
+      --config {{ config }}{% endif %}\
+      --extract_from {{ extract_from }} \
+      --extract_to {{ extract_to }} \
+      --sam_scenes_dir {{ sam_scenes_dir | default(extract_to) }} \
+      --sam_out_dir_name {{ sam_out_dir_name | default('sam_mask') }} \
+      --vlm_scenes_dir {{ vlm_scenes_dir | default(extract_to) }} \
+      --vlm_model_id {{ vlm_model_id | default('Qwen/Qwen2.5-VL-7B-Instruct') }} \
+      --vlm_device {{ vlm_device | default('cuda') }} \
+      --vlm_out_dir_name {{ vlm_out_dir_name | default('vlm_eval') }} {% if vlm_prompt_file is defined and vlm_prompt_file %}\
+      --vlm_prompt_file {{ vlm_prompt_file }}{% endif %}
+
+  args:
+    executable: /bin/bash
+  register: target_check
+  changed_when: false
+  async: 432000  # 120小时超时
+  poll: 120      # 每120秒检查一次
+

@@ -1,0 +1,172 @@
+base_dir: "/root/csz/public-data/CA-1M/by_obj_id/train_scenes"
+conda_root: "/root/csz/code/Base"
+env_name: "LASA1M"
+# stages 例子: "raw_jpg" / "pcd" / "sam" / "ca1m_filter" / "vlm" / "to_inpaint" / "align_scene"
+# 本次需求：执行 trellis 阶段
+stages: "align_scene"
+extract: "extract"
+scenes_dir: "/root/csz/public-data/CA-1M/by_obj_id/train_scenes"
+raw_jpg: "raw_jpg"
+raw_jpg_workers: 8
+skip_existing: false
+pcd: pcd
+sam: sam
+gpus: 0,1,2,3
+# PCD 并发：每块 GPU 开启的进程数（尽量吃满）
+pcd_procs_per_gpu: 2
+ca1m_filter: ca1m_filter
+# config: /root/csz/code/Lasa1M/PreProcess/ansible/example_ca1m_filter.json
+extract_from: "~/public-data/CA-1M/train_scenes"
+# raw_jpg 阶段在 pipeline 中使用的是 --extract_to 作为对象目录根
+# 指向本次要处理的目录：/root/csz/public-data/CA-1M/by_obj_id/train_scenes
+extract_to: "/root/csz/public-data/CA-1M/by_obj_id/train_scenes"
+
+# extracted_scene_dir: "~/public-data/CA-1M/by_obj_id/train_scenes"
+
+ca1m_filter_scenes_dir: "~/public-data/CA-1M/train_scenes"
+ca1m_filter_ram_ckpt: "/root/csz/code/recognize-anything/pretrained/ram_plus_swin_large_14m.pth"
+ca1m_filter_gdino_cfg: "/root/csz/code/GroundingDINO/groundingdino/config/GroundingDINO_SwinT_OGC.py"
+ca1m_filter_gdino_weights: "/root/csz/code/GroundingDINO/weights/groundingdino_swint_ogc.pth"
+ca1m_filter_sample_ratio: 3
+ca1m_filter_max_per_image: 8
+ca1m_filter_gdino_box_thr: 0.15
+ca1m_filter_gdino_text_thr: 0.15
+ca1m_filter_iou_thr: 0.5
+ca1m_filter_log_every: 20
+
+# ca1m_filter_debug_samples: 5
+ca1m_filter_exclude_cats: "wall,floor,ceiling,ground,roof,brick,stud,cladding,plaster,veneer,subfloor,joist,laminate,carpet,underlayment,drywall,vent,beam,foundation,pavement,gravel,sod,concrete,tile,hardwood,marble,granite,stone,steel,metal,glass,window,door,column,pillar,railing,stairs,steps,sidewalk,asphalt,wood,lumber,insulation,shingle,siding,trim,molding,baseboard,wainscoting,paneling"
+# 中文注释版本: 墙体,地板,天花板,地面,屋顶,砖块,立柱,覆层,石膏,贴面,地板基层,托梁,层压板,地毯,垫层,石膏板,通风口,横梁,地基,路面,砾石,草皮,混凝土,瓷砖,硬木,大理石,花岗岩,石材,钢材,金属,玻璃,窗户,门,柱子,支柱,栏杆,楼梯,台阶,人行道,沥青,木材,木料,保温材料,瓦片,壁板,装饰条,造型线,踢脚板,护墙板,镶板
+
+# 每块 GPU 并发的 filter 进程数（提高利用率）
+ca1m_filter_procs_per_gpu: 4
+
+sam_scenes_dir: "/root/csz/public-data/CA-1M/by_obj_id/train_scenes"
+sam_out_dir_name: sam_mask_sam2
+
+# Trellis 阶段默认配置
+trellis_scenes_dir: "/root/csz/public-data/CA-1M/by_obj_id/train_scenes"
+trellis_mask_rel_path: "masked_image/sam_mask_sam2"
+trellis_output_subdir: "output_trellis"
+trellis_min_images: 3
+trellis_max_images: 6
+trellis_alpha_threshold: 8
+trellis_edge_margin: 1
+trellis_max_boundary_pixels: 0
+trellis_skip_existing: true
+trellis_seed: 0
+# trellis_seed_by_object: true  # 保持默认即可，如需禁用设置为 false
+trellis_ss_guidance_strength: 7.5
+trellis_ss_sampling_steps: 12
+trellis_slat_guidance_strength: 3.0
+trellis_slat_sampling_steps: 12
+trellis_multiimage_algo: "stochastic"
+trellis_mesh_simplify: 0.9
+trellis_texture_size: 1024
+trellis_video_frames: 120
+trellis_video_fps: 15
+trellis_device: "cuda"
+trellis_model_id: "microsoft/TRELLIS-image-large"
+# trellis_obj_ids: ""
+trellis_max_objects: 0
+trellis_gpus: "0,1,2,3"
+
+# Trellis Doubao 阶段默认配置
+trellis_doubao_base_dir: "/root/csz/public-data/CA-1M/by_obj_id/extract_complete_results"
+trellis_doubao_output_subdir: "output_trellis_imgen"
+trellis_doubao_base_seed: 1
+trellis_doubao_skip_existing: true
+trellis_doubao_mesh_simplify: 0.95
+trellis_doubao_texture_size: 1024
+trellis_doubao_device: "cuda"
+trellis_doubao_model_id: "microsoft/TRELLIS-image-large"
+# trellis_doubao_gpus: "0,1,2,3"  # 留空表示使用 ansible 设置的 CUDA_VISIBLE_DEVICES
+# trellis_doubao_max_tasks: 20     # 调试用，可选
+
+# VLM 阶段默认配置
+vlm: vlm
+vlm_scenes_dir: "~/public-data/CA-1M/by_obj_id/train_scenes"
+vlm_model_id: "Qwen/Qwen3-VL-8B-Instruct"
+vlm_device: cuda
+vlm_out_dir_name: vlm_eval
+# vlm_prompt_file: 
+vlm_mask_source: sam_mask_sam2
+vlm_max_images: 15
+
+# VLM 硬装过滤阶段默认配置
+vlm_fixture_src_subdir: masked_image
+vlm_fixture_dest_subdir: masked_image_nofix
+# vlm_fixture_prompt_file:
+
+# ReconViaGen 阶段默认配置
+reconviagen_scenes_dir: "/root/csz/public-data/CA-1M/by_obj_id/train_scenes"
+reconviagen_obj_ids: ""
+reconviagen_image_rel_path: "masked_image/sam_mask_sam2"
+reconviagen_output_subdir: "output2"
+reconviagen_seed: 0
+reconviagen_ss_guidance_strength: 7.5
+reconviagen_ss_sampling_steps: 30
+reconviagen_slat_guidance_strength: 3.0
+reconviagen_slat_sampling_steps: 12
+reconviagen_multiimage_algo: "multidiffusion"
+reconviagen_refine: "No"
+reconviagen_registration_num_frames: 30
+reconviagen_trellis_stage1_lr: 0.1
+reconviagen_trellis_stage1_start_t: 0.6
+reconviagen_trellis_stage2_lr: 0.1
+reconviagen_trellis_stage2_start_t: 0.6
+reconviagen_mesh_simplify: 0.95
+reconviagen_texture_size: 1024
+# reconviagen_save_gaussian: false  # 如需保存 Gaussian PLY，设为 true 
+reconviagen_filter_mode: "strict_no_boundary"
+reconviagen_filter_min_images: 3
+reconviagen_filter_max_images: 6
+reconviagen_filter_threshold: 10
+reconviagen_filter_sample_mode: "random"
+reconviagen_filter_seed: 0
+
+# To-Inpaint 阶段默认配置（分类并拷贝用以补全的视图）
+to_inpaint_scenes_dir: "~/public-data/CA-1M/by_obj_id/train_scenes"
+to_inpaint_out_root: "~/public-data/CA-1M/to_inpaint"
+to_inpaint_mask_source: sam_mask_sam2
+to_inpaint_edge_threshold: 1
+to_inpaint_occl_ratio_thr: 0.65
+to_inpaint_copy_raw: True
+to_inpaint_copy_all: True
+to_inpaint_vlm_enable: True
+to_inpaint_vlm_model_id: "Qwen/Qwen3-VL-8B-Instruct"
+# to_inpaint_vlm_device: cuda
+# to_inpaint_vlm_prompt_file: 
+
+# Grounded-SAM 阶段默认配置
+inpaint_groundsam_to_inpaint_root: "{{ to_inpaint_out_root }}"
+inpaint_groundsam_output_subdir: "occlusion_mask/grounded_sam2_union"
+inpaint_groundsam_mask_source: sam_mask_sam2
+inpaint_groundsam_box_threshold: 0.30
+inpaint_groundsam_text_threshold: 0.25
+inpaint_groundsam_device: cuda
+inpaint_groundsam_grounded_root: "/root/csz/code/Grounded-SAM-2"
+# inpaint_groundsam_overwrite: false
+# inpaint_groundsam_visualize: false
+# inpaint_groundsam_only_needs: false
+# inpaint_groundsam_only_occlusion: false
+# inpaint_groundsam_skip_empty_prompts: false
+# inpaint_groundsam_source_scenes_root: "{{ extract_to }}"
+
+# Center-crop + Real-ESRGAN 默认配置
+center_crop_sr_scenes_dir: "{{ extract_to }}"
+center_crop_sr_mask_source: sam_mask_sam2
+center_crop_sr_resolution: 518
+center_crop_sr_overwrite: true
+center_crop_sr_model_name: RealESRGAN_x4plus
+center_crop_sr_outscale: 4
+center_crop_sr_tile: 0
+center_crop_sr_tile_pad: 10
+# 可选限制处理的 scene 或 object（逗号分隔）。为空表示处理全部。
+# center_crop_sr_scene_ids: "42444503"
+# center_crop_sr_obj_ids: "10d381fc-0be8-4418-ab42-ea2927be1d76"
+
+# Align Scene 阶段默认配置（对象mesh与场景点云配准，基于 VGGT + MASt3R）
+align_scene_scenes_dir: "/root/csz/public-data/CA-1M/by_obj_id/train_scenes"  # 输入目录
+align_scene_output_root: "/root/csz/public-data/CA-1M/by_obj_id/aligned_scenes"  # 输出根目录（独立）
+align_scene_gpus: "0,1,2,3"  # 可选：指定用于配准的GPU（留空则使用 ansible 的 CUDA_VISIBLE_DEVICES）

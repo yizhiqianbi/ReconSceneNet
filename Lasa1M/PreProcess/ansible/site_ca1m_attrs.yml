@@ -1,0 +1,13 @@
+- hosts: targets
+  gather_facts: true
+  any_errors_fatal: true
+  vars:
+    ansible_python_interpreter: auto_silent
+    # 组内主机信息，便于分片
+    all_target_hosts: "{{ groups['targets'] }}"
+    current_host_index: "{{ all_target_hosts.index(inventory_hostname) }}"
+    total_target_hosts: "{{ groups['targets'] | length }}"
+
+  roles:
+    - role: val_ca1m_attrs
+

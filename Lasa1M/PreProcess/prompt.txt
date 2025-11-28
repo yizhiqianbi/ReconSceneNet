@@ -1,0 +1,6 @@
+/root/csz/code/Lasa1M/PreProcess/ansible/group_vars/all.yml
+/root/csz/code/Lasa1M/PreProcess/ansible/inventory/hosts.ini
+/root/csz/code/Lasa1M/PreProcess/ansible/pipeline.py
+/root/csz/code/Lasa1M/PreProcess/ansible/roles/pipeline/tasks/main.yml
+/root/csz/code/Lasa1M/PreProcess/ansible/site.yml
+

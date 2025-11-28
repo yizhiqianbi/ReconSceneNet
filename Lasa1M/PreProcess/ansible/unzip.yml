@@ -1,0 +1,74 @@
+- hosts: targets
+  gather_facts: true
+  strategy: free
+  vars:
+    # 可覆盖：压缩包所在目录与解压输出目录（默认放在用户家目录下）
+    tar_dir: ""
+    out_dir: ""
+    # 每台主机并发解压的最大任务数
+    max_parallel: 4
+    # 解压成功后是否删除源 .tar/.tar.gz
+    delete_tar_after: false
+
+  tasks:
+    - name: 计算有效路径
+      set_fact:
+        effective_out_dir: "{{ (out_dir | length > 0) | ternary(out_dir, ansible_env.HOME + '/public-data/CA-1M/train_scenes') }}"
+        effective_tar_dir: "/root/public-data/CA-1M/data/train"
+
+    - name: 创建输出目录（含父目录）
+      file:
+        path: "{{ effective_out_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: 搜索待解压的 tar 包
+      find:
+        paths: "{{ effective_tar_dir }}"
+        patterns:
+          - "*.tar"
+          - "*.tar.gz"
+          - "*.tgz"
+        use_regex: false
+        recurse: false
+      register: tar_found
+
+    - name: 记录 tar 列表
+      set_fact:
+        tar_paths: "{{ tar_found.files | map(attribute='path') | list }}"
+
+    - name: 并发启动解压任务（后台运行）
+      shell: |
+        set -euo pipefail
+        f="{{ item }}"
+        if [[ "$f" =~ \.tar\.gz$ || "$f" =~ \.tgz$ ]]; then
+          tar -xzf "$f" -C "{{ effective_out_dir }}"
+        else
+          tar -xf "$f" -C "{{ effective_out_dir }}"
+        fi
+        {% if delete_tar_after %}rm -f "$f"{% endif %}
+      args:
+        executable: /bin/bash
+      loop: "{{ tar_paths }}"
+      async: 86400
+      poll: 0
+      throttle: "{{ max_parallel }}"
+      register: unzip_jobs
+      when: tar_paths | length > 0
+
+    - name: 等待所有解压任务完成
+      async_status:
+        jid: "{{ item.ansible_job_id }}"
+      register: job_result
+      until: job_result.finished
+      retries: 100000
+      delay: 10
+      loop: "{{ unzip_jobs.results | default([]) }}"
+      when: tar_paths | length > 0
+
+    - name: 无可用 tar 包时提示
+      debug:
+        msg: "未发现可解压的 tar 包于 {{ effective_tar_dir }}"
+      when: tar_paths | length == 0
+
+

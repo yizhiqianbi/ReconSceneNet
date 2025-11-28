@@ -1,0 +1,94 @@
+---
+- hosts: all
+  gather_facts: no
+
+  vars:
+    target_user: "csz"
+
+  tasks:
+    - name: Show processes for {{ target_user }} before killing
+      shell: |
+        if ! id "{{ target_user }}" >/dev/null 2>&1; then
+          echo "User {{ target_user }} does not exist; nothing to show"
+          exit 0
+        fi
+
+        echo "Processes for user {{ target_user }} before kill:"
+        ps -u "{{ target_user }}" -o pid=,ppid=,comm= || true
+      args:
+        executable: /bin/bash
+      register: pre_ps
+      changed_when: false
+      failed_when: false
+
+    - name: Kill all processes for user {{ target_user }}
+      shell: |
+        if ! id "{{ target_user }}" >/dev/null 2>&1; then
+          echo "User {{ target_user }} does not exist; nothing to kill"
+          exit 0
+        fi
+
+        # 取得該 user 的所有 PID
+        pids=$(ps -u "{{ target_user }}" -o pid= | awk '{print $1}')
+
+        if [ -z "$pids" ]; then
+          echo "No processes to kill for user {{ target_user }}"
+          exit 0
+        fi
+
+        echo "Killing processes for user {{ target_user }}: $pids"
+
+        # Step 1: 先送一般 kill (TERM)
+        for pid in $pids; do
+          kill "$pid" 2>/dev/null || true
+        done
+
+        # 等待進程自行退出
+        sleep 2
+
+        # Step 2: 對仍活著的 PID 再送 KILL (-9)
+        for pid in $pids; do
+          if kill -0 "$pid" 2>/dev/null; then
+            echo "Force killing PID $pid"
+            kill -9 "$pid" 2>/dev/null || true
+          fi
+        done
+
+        echo "Kill sequence for user {{ target_user }} finished"
+      args:
+        executable: /bin/bash
+      register: kill_result
+      failed_when: false
+
+    - name: Verify no processes remain for user {{ target_user }}
+      shell: |
+        if ! id "{{ target_user }}" >/dev/null 2>&1; then
+          echo "User {{ target_user }} does not exist; nothing to verify"
+          exit 0
+        fi
+
+        remaining=$(ps -u "{{ target_user }}" -o pid= | wc -l)
+
+        if [ "$remaining" -gt 0 ]; then
+          echo "Warning: $remaining processes still running for user {{ target_user }}"
+          ps -u "{{ target_user }}"
+        else
+          echo "All processes for user {{ target_user }} have been killed"
+        fi
+      args:
+        executable: /bin/bash
+      register: verify_result
+      changed_when: false
+      failed_when: false
+
+    - name: Display pre-kill process list
+      debug:
+        msg: "{{ pre_ps.stdout_lines | default(['No processes found before kill']) }}"
+
+    - name: Display kill summary
+      debug:
+        msg: "{{ kill_result.stdout_lines | default(['Kill task produced no output']) }}"
+
+    - name: Display verification summary
+      debug:
+        msg: "{{ verify_result.stdout_lines | default(['Verification task produced no output']) }}"

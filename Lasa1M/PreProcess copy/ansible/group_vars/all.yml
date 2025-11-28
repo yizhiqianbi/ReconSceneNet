@@ -1,0 +1,77 @@
+base_dir: "~/public-data/CA-1M/train_scenes"
+conda_root: "/root/csz/code/Base"
+env_name: "LASA1M"
+# stages 例子: "raw_jpg" / "pcd" / "sam" / "ca1m_filter" / "vlm"
+# 默认运行 pcd 阶段（可通过 -e "stages=..." 覆盖）
+stages: "pcd"
+extract: "extract"
+scenes_dir: "~/public-data/CA-1M/train_scenes"
+raw_jpg: "raw_jpg"
+raw_jpg_workers: 4
+skip_existing: true
+pcd: pcd
+sam: sam
+gpus: 0,1,2,3
+# PCD 并发：每块 GPU 开启的进程数（尽量吃满）
+pcd_procs_per_gpu: 2
+ca1m_filter: ca1m_filter
+# config: /root/csz/code/Lasa1M/PreProcess/ansible/example_ca1m_filter.json
+extract_from: "~/public-data/CA-1M/train_scenes"
+extract_to: "~/public-data/CA-1M/by_obj_id/train_scenes"
+
+# extracted_scene_dir: "~/public-data/CA-1M/by_obj_id/train_scenes"
+
+ca1m_filter_scenes_dir: "~/public-data/CA-1M/train_scenes"
+ca1m_filter_ram_ckpt: "/root/csz/code/recognize-anything/pretrained/ram_plus_swin_large_14m.pth"
+ca1m_filter_gdino_cfg: "/root/csz/code/GroundingDINO/groundingdino/config/GroundingDINO_SwinT_OGC.py"
+ca1m_filter_gdino_weights: "/root/csz/code/GroundingDINO/weights/groundingdino_swint_ogc.pth"
+ca1m_filter_sample_ratio: 3
+ca1m_filter_max_per_image: 8
+ca1m_filter_gdino_box_thr: 0.15
+ca1m_filter_gdino_text_thr: 0.15
+ca1m_filter_iou_thr: 0.5
+ca1m_filter_log_every: 20
+
+# ca1m_filter_debug_samples: 5
+ca1m_filter_exclude_cats: "wall,floor,ceiling,ground,roof,brick,stud,cladding,plaster,veneer,subfloor,joist,laminate,carpet,underlayment,drywall,vent,beam,foundation,pavement,gravel,sod,concrete,tile,hardwood,marble,granite,stone,steel,metal,glass,window,door,column,pillar,railing,stairs,steps,sidewalk,asphalt,wood,lumber,insulation,shingle,siding,trim,molding,baseboard,wainscoting,paneling"
+# 中文注释版本: 墙体,地板,天花板,地面,屋顶,砖块,立柱,覆层,石膏,贴面,地板基层,托梁,层压板,地毯,垫层,石膏板,通风口,横梁,地基,路面,砾石,草皮,混凝土,瓷砖,硬木,大理石,花岗岩,石材,钢材,金属,玻璃,窗户,门,柱子,支柱,栏杆,楼梯,台阶,人行道,沥青,木材,木料,保温材料,瓦片,壁板,装饰条,造型线,踢脚板,护墙板,镶板
+
+# 每块 GPU 并发的 filter 进程数（提高利用率）
+ca1m_filter_procs_per_gpu: 4
+
+sam_scenes_dir: "~/public-data/CA-1M/by_obj_id/train_scenes"
+sam_out_dir_name: sam_mask
+
+
+# VLM 阶段默认配置
+vlm: vlm
+vlm_scenes_dir: "~/public-data/CA-1M/by_obj_id/train_scenes"
+vlm_model_id: "Qwen/Qwen2.5-VL-7B-Instruct"
+vlm_device: cuda
+vlm_out_dir_name: vlm_eval
+# vlm_prompt_file: 
+vlm_mask_source: sam_mask_sam2
+vlm_max_images: 15
+
+# VLM 硬装过滤阶段默认配置
+vlm_fixture_src_subdir: masked_image
+vlm_fixture_dest_subdir: masked_image_nofix
+# vlm_fixture_prompt_file:
+
+# ReconViaGen 阶段默认配置
+reconviagen_scenes_dir: "~/public-data/CA-1M/by_obj_id/train_scenes"
+reconviagen_seed: 0
+reconviagen_ss_guidance_strength: 7.5
+reconviagen_ss_sampling_steps: 30
+reconviagen_slat_guidance_strength: 3.0
+reconviagen_slat_sampling_steps: 12
+reconviagen_multiimage_algo: "multidiffusion"
+reconviagen_refine: "Yes"
+reconviagen_registration_num_frames: 30
+reconviagen_trellis_stage1_lr: 0.1
+reconviagen_trellis_stage1_start_t: 0.6
+reconviagen_trellis_stage2_lr: 0.1
+reconviagen_trellis_stage2_start_t: 0.6
+reconviagen_mesh_simplify: 0.95
+reconviagen_texture_size: 1024
+# reconviagen_save_gaussian: false  # 如需保存 Gaussian PLY，设为 true 

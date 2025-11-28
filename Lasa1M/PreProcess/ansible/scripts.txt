@@ -1,0 +1,12 @@
+cd /root/csz/code/Lasa1M/PreProcess/ansible
+ansible-playbook -i inventory/hosts.ini site.yml -vv \
+  -f 10 \
+  -e 'stages=reconviagen \
+      reconviagen_scenes_dir=/root/csz/public-data/CA-1M/by_obj_id/train_scenes \
+      reconviagen_image_rel_path=center_crop_sr/masked_image/sam_mask_sam2 \
+      gpus=0,1,2,3 \
+      skip_existing=true'
+
+cd /root/csz/code/Lasa1M/PreProcess/ansible
+ansible-playbook -i inventory/hosts.ini site.yml \
+  -e 'stages=reconviagen gpus=0,1,2,3 skip_existing=true'

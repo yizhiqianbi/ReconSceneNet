@@ -1,0 +1,14 @@
+- hosts: targets
+  gather_facts: true
+  any_errors_fatal: true
+  vars:
+    ansible_python_interpreter: auto_silent
+    all_target_hosts: "{{ groups['targets'] }}"
+    current_host_index: "{{ all_target_hosts.index(inventory_hostname) }}"
+    total_target_hosts: "{{ groups['targets'] | length }}"
+    # 自定义输出文件夹名（与 sam_mask/sam_mask_sam2 同级）
+    mask_vis_out: masked_image
+
+  roles:
+    - role: val_mask_vis
+

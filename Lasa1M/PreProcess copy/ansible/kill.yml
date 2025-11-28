@@ -1,0 +1,16 @@
+- hosts: all
+  gather_facts: no
+  tasks:
+    - name: Find LASA1M PIDs
+      shell: pgrep -f "/Base/envs/LASA1M/bin/python" || true
+      register: lasa_pids
+
+    - name: Gracefully stop LASA1M
+      shell: kill {{ lasa_pids.stdout.split() | join(' ') }}
+      when: lasa_pids.stdout != ""
+
+    - name: Force kill remaining
+      shell: |
+        sleep 1
+        pgrep -f "/Base/envs/LASA1M/bin/python" | xargs -r kill -9
+      when: lasa_pids.stdout != ""

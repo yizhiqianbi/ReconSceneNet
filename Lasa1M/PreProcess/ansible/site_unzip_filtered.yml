@@ -1,0 +1,89 @@
+---
+- hosts: targets
+  gather_facts: true
+  any_errors_fatal: true
+  strategy: free
+  vars:
+    ansible_python_interpreter: auto_silent
+
+    # Host sharding variables (match site.yml style)
+    all_target_hosts: "{{ groups['targets'] }}"
+    current_host_index: "{{ all_target_hosts.index(inventory_hostname) }}"
+    total_target_hosts: "{{ groups['targets'] | length }}"
+
+    # Paths (can be overridden via -e)
+    tar_dir: "/root/public-data/CA-1M/data/train"
+    existing_dir1: "{{ ansible_env.HOME + '/public-data/CA-1M/train_scenes' }}"
+    out_dir: "{{ ansible_env.HOME + '/public-data/CA-1M/train_scenes2' }}"
+
+    # Concurrency and behavior
+    max_parallel: 4
+    delete_tar_after: false
+    wait_for_completion: true
+
+  tasks:
+    - name: Ensure output directory exists
+      file:
+        path: "{{ out_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Compute shard of missing tar files (filtered by existing scenes)
+      script: "tools/compute_unextracted_tar_shard.py --tar_dir {{ tar_dir }} --existing_dirs {{ existing_dir1 }} --existing_dirs {{ out_dir }} --host_index {{ current_host_index }} --total_hosts {{ total_target_hosts }}"
+      register: shard_compute
+
+    - name: Parse shard compute result
+      set_fact:
+        shard_info: "{{ shard_compute.stdout | from_json }}"
+
+    - name: Show shard summary
+      debug:
+        msg:
+          - "Host {{ inventory_hostname }} (index {{ current_host_index }}/{{ total_target_hosts }})"
+          - "tar_dir={{ shard_info.tar_dir }}"
+          - "total_tars={{ shard_info.total_tars }} existing_ids={{ shard_info.existing_ids_count }} remaining={{ shard_info.remaining_count }} assigned={{ shard_info.assigned_count }}"
+          - "assigned_ids_sample={{ shard_info.assigned_ids_sample }}"
+
+    - name: Save assigned tar list for reference
+      copy:
+        dest: "/tmp/assigned_tars.txt"
+        content: "{{ (shard_info.assigned_paths | default([])) | join('\n') }}\n"
+        mode: "0644"
+
+    - name: Unzip assigned tars with host-side concurrency (xargs -P)
+      shell: |
+        set -euo pipefail
+        out_dir="{{ out_dir }}"
+        mkdir -p "$out_dir"
+        to_run=$(mktemp)
+        # Build filtered list to avoid re-extracting existing scene ids
+        for f in {{ shard_info.assigned_paths | map('quote') | join(' ') }}; do
+          base=$(basename "$f")
+          sid=${base#ca1m-train-}
+          sid=${sid%.tar}
+          sid=${sid%.tar.gz}
+          sid=${sid%.tgz}
+          if [ -d "$out_dir/$sid" ]; then
+            echo "[skip] exists: $out_dir/$sid" >&2
+          else
+            printf '%s\n' "$f" >> "$to_run"
+          fi
+        done
+        if [ -s "$to_run" ]; then
+          # Extract with limited parallelism at host level
+          xargs -a "$to_run" -n 1 -P {{ max_parallel }} -I{} bash -lc '
+            f="{}"; base=$(basename "$f"); sid=${base#ca1m-train-}; sid=${sid%.tar}; sid=${sid%.tar.gz}; sid=${sid%.tgz}; \
+            if [ -d "'"'"$out_dir"'"'"/$sid" ]; then exit 0; fi; \
+            case "$f" in *.tar.gz|*.tgz) tar -xzf "$f" -C "'"'"$out_dir"'"'";; *) tar -xf "$f" -C "'"'"$out_dir"'"'";; esac; \
+            ' {% if delete_tar_after %}&& rm -f -- "{}"{% endif %}
+        else
+          echo "[info] nothing to extract on this host" >&2
+        fi
+      args:
+        executable: /bin/bash
+      when: (shard_info.assigned_paths | default([])) | length > 0
+
+    - name: No assigned tars for this host
+      debug:
+        msg: "No tars assigned to this host (nothing to do)"
+      when: (shard_info.assigned_paths | default([])) | length == 0

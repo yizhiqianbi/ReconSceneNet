@@ -1,0 +1,256 @@
+# - name: Cleanup previous runs and prepare environment
+#   shell: |
+#     set -e
+#     echo "Cleaning previous ansible tmp and pipeline processes..."
+#     pkill -f "pipeline.py" || true
+#     # do NOT kill ansible-playbook itself to avoid killing current session
+#     # pkill -f "ansible-playbook" || true
+#     rm -rf /root/.ansible/tmp/* || true
+#     # avoid deleting current user's ~/.ansible/tmp used by this run
+#     # rm -rf ~/.ansible/tmp/* || true
+#     echo "Cleanup done."
+#   args:
+#     executable: /bin/bash
+#   ignore_errors: true
+
+- name: Try activate target env if exists
+  shell: |
+    set -e
+    eval "$( {{ conda_root }}/bin/conda shell.bash hook 2>/dev/null )" || \
+    { [ -f "{{ conda_root }}/etc/profile.d/conda.sh" ] && source "{{ conda_root }}/etc/profile.d/conda.sh"; }
+    if conda env list | awk '{print $1}' | grep -qx "{{ env_name }}"; then
+      conda activate "{{ env_name }}"
+      echo "Activated: ${CONDA_DEFAULT_ENV}"
+      python -V || true
+    else
+      echo "[warn] env '{{ env_name }}' not found, skip"
+    fi
+    echo "Activated: ${CONDA_DEFAULT_ENV}"
+    
+    # Export CUDA env and show status (set after GPU list is parsed below)
+    export CUDA_DEVICE_ORDER=PCI_BUS_ID
+    export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+    # CUDA_VISIBLE_DEVICES will be set after we derive _gpus_clean
+    which nvidia-smi && nvidia-smi -L || echo "nvidia-smi not available"
+
+
+    # 显示可用内存
+    echo "Available memory:"
+    free -h
+    echo "Starting pipeline..."
+
+    cd /root/csz/code/Lasa1M/PreProcess/ansible
+    
+    # 将可能的列表变量 gpus 渲染为逗号分隔字符串
+    {% set _gpus = gpus | default('') %}
+    {% if _gpus is sequence and (_gpus is not string) %}
+    {% set _gpus_str = _gpus | join(',') %}
+    {% else %}
+    {% set _gpus_str = _gpus %}
+    {% endif %}
+    {% set _gpus_clean = _gpus_str | regex_replace('\\[|\\]|\\s', '') %}
+
+    # 若提供了 GPU 列表，则显式限制可见设备，避免空值导致 GPU 被屏蔽
+    {% if _gpus_clean %}
+    export CUDA_VISIBLE_DEVICES={{ _gpus_clean }}
+    {% else %}
+    echo "[warn] no GPUs specified via -e gpus=..., leaving CUDA_VISIBLE_DEVICES unchanged: $CUDA_VISIBLE_DEVICES"
+    {% endif %}
+    echo "CUDA env: order=$CUDA_DEVICE_ORDER visible=$CUDA_VISIBLE_DEVICES alloc_conf=$PYTORCH_CUDA_ALLOC_CONF"
+
+
+
+    # 执行流水线，根据变量 stages 传入（支持 pcd/raw_jpg/sam/ca1m_filter/vlm/vlm_fixture/filter_ds）
+    {% set _stages = stages | default(sam | default(ca1m_filter | default('pcd'))) %}
+    python /root/csz/code/Lasa1M/PreProcess/ansible/pipeline.py \
+      --base_dir {{ base_dir }} \
+      --stages {{ _stages }} \
+      --scenes_dir {{ scenes_dir }} \
+      --host_index {{ current_host_index }} \
+      --total_hosts {{ total_target_hosts }} {% if _gpus_clean %}\
+      --gpus {{ _gpus_clean }}{% endif %} {% if config is defined and config %}\
+      --config {{ config }}{% endif %}\
+      --extract_from {{ extract_from }} \
+      --extract_to {{ extract_to }} \
+      --raw_jpg_workers {{ raw_jpg_workers | default(4) }} {% if skip_existing | default(false) %}\
+      --skip_existing{% endif %} \
+      --ca1m_filter_scenes_dir {{ ca1m_filter_scenes_dir }} \
+      --ca1m_filter_ram_ckpt {{ ca1m_filter_ram_ckpt }} \
+      --ca1m_filter_gdino_cfg {{ ca1m_filter_gdino_cfg }} \
+      --ca1m_filter_gdino_weights {{ ca1m_filter_gdino_weights }} \
+      --ca1m_filter_sample_ratio {{ ca1m_filter_sample_ratio }} \
+      --ca1m_filter_max_per_image {{ ca1m_filter_max_per_image }} \
+      --ca1m_filter_gdino_box_thr {{ ca1m_filter_gdino_box_thr }} \
+      --ca1m_filter_gdino_text_thr {{ ca1m_filter_gdino_text_thr }} \
+      --ca1m_filter_iou_thr {{ ca1m_filter_iou_thr }} \
+      --ca1m_filter_log_every {{ ca1m_filter_log_every }} \
+      --ca1m_filter_exclude_cats "{{ ca1m_filter_exclude_cats }}" \
+      --ca1m_filter_procs_per_gpu {{ ca1m_filter_procs_per_gpu | default(1) }} \
+      --sam_scenes_dir {{ sam_scenes_dir | default(base_dir) }} \
+      --sam_out_dir_name {{ sam_out_dir_name | default('sam_mask') }} \
+      --vlm_scenes_dir {{ vlm_scenes_dir | default(extract_to) }} \
+      --vlm_model_id {{ vlm_model_id | default('Qwen/Qwen2.5-VL-7B-Instruct') }} \
+      --vlm_device {{ vlm_device | default('cuda') }} \
+      --vlm_out_dir_name {{ vlm_out_dir_name | default('vlm_eval') }} \
+      --vlm_mask_source {{ vlm_mask_source | default('d_818_geo_fused_masks') }} \
+      --vlm_max_images {{ vlm_max_images | default(20) }} {% if vlm_prompt_file is defined and vlm_prompt_file %}\
+      --vlm_prompt_file {{ vlm_prompt_file }}{% endif %} \
+      --vlm_fixture_scenes_dir {{ vlm_scenes_dir | default(extract_to) }} \
+      --vlm_fixture_model_id {{ vlm_model_id | default('Qwen/Qwen2.5-VL-7B-Instruct') }} \
+      --vlm_fixture_device {{ vlm_device | default('cuda') }} \
+      --vlm_fixture_out_dir_name {{ vlm_out_dir_name | default('vlm_eval') }} \
+      --vlm_fixture_src_subdir {{ vlm_fixture_src_subdir | default('masked_image') }} \
+      --vlm_fixture_dest_subdir {{ vlm_fixture_dest_subdir | default('masked_image_nofix') }} {% if vlm_fixture_prompt_file is defined and vlm_fixture_prompt_file %}\
+      --vlm_fixture_prompt_file {{ vlm_fixture_prompt_file }}{% endif %} \
+      --pcd_procs_per_gpu {{ pcd_procs_per_gpu | default(4) }} \
+      {% if 'get_view' in _stages %}\
+      --gv_scenes_dir {{ gv_scenes_dir | default(extract_to) }} \
+      --gv_mask_source {{ gv_mask_source | default('sam_mask_sam2') }} \
+      --gv_min_coverage {{ gv_min_coverage | default(0.40) }} \
+      --gv_max_coverage {{ gv_max_coverage | default(70.0) }} \
+      --gv_max_edge_pixels {{ gv_max_edge_pixels | default(20) }} \
+      --gv_single_component_only {{ gv_single_component_only | default(true) }} \
+      --gv_max_images_after {{ gv_max_images_after | default(10) }} \
+      --gv_rebuild_masked {{ gv_rebuild_masked | default(false) }} \
+      {% endif %}
+      {% if 'filter_ds' in _stages %}\
+      --fds_scenes_dir {{ fds_scenes_dir | default(extract_to) }} \
+      --fds_min_pixels {{ fds_min_pixels | default(1000) }} \
+      --fds_max_fill_ratio {{ fds_max_fill_ratio | default(0.6) }} \
+      --fds_min_views {{ fds_min_views | default(3) }} \
+      --fds_max_views {{ fds_max_views | default(15) }} \
+      --fds_batch_size {{ fds_batch_size | default(8) }} \
+      --fds_model {{ fds_model | default('doubao-seed-1-6-vision-250815') }} {% if fds_base_url is defined and fds_base_url %}\
+      --fds_base_url {{ fds_base_url }}{% endif %} {% if fds_api_key is defined and fds_api_key %}\
+      --fds_api_key {{ fds_api_key }}{% endif %} {% if fds_dry_run | default(false) %}\
+      --fds_dry_run{% endif %} \
+      --fds_workers {{ fds_workers | default(8) }} {% if fds_mask_src_rel is defined and fds_mask_src_rel %}\
+      --fds_mask_src_rel {{ fds_mask_src_rel }}{% endif %} {% if fds_eval_only | default(false) %}\
+      --fds_eval_only{% endif %} \
+      {% endif %}
+      {% if 'trellis' in _stages %}\
+      --trellis_scenes_dir {{ trellis_scenes_dir | default(extract_to) }} \
+      --trellis_mask_rel_path {{ trellis_mask_rel_path | default('masked_image/sam_mask_sam2') }} \
+      --trellis_output_subdir {{ trellis_output_subdir | default('output') }} \
+      --trellis_min_images {{ trellis_min_images | default(3) }} \
+      --trellis_max_images {{ trellis_max_images | default(6) }} \
+      --trellis_alpha_threshold {{ trellis_alpha_threshold | default(8) }} \
+      --trellis_edge_margin {{ trellis_edge_margin | default(1) }} \
+      --trellis_max_boundary_pixels {{ trellis_max_boundary_pixels | default(0) }} {% if trellis_skip_existing | default(false) %}\
+      --trellis_skip_existing{% endif %} \
+      --trellis_seed {{ trellis_seed | default(0) }} {% if trellis_seed_by_object is defined and (trellis_seed_by_object | bool) == false %}\
+      --trellis_disable_seed_by_object{% endif %} \
+      --trellis_ss_guidance_strength {{ trellis_ss_guidance_strength | default(7.5) }} \
+      --trellis_ss_sampling_steps {{ trellis_ss_sampling_steps | default(12) }} \
+      --trellis_slat_guidance_strength {{ trellis_slat_guidance_strength | default(3.0) }} \
+      --trellis_slat_sampling_steps {{ trellis_slat_sampling_steps | default(12) }} \
+      --trellis_multiimage_algo {{ trellis_multiimage_algo | default('stochastic') }} \
+      --trellis_mesh_simplify {{ trellis_mesh_simplify | default(0.95) }} \
+      --trellis_texture_size {{ trellis_texture_size | default(1024) }} \
+      --trellis_video_frames {{ trellis_video_frames | default(120) }} \
+      --trellis_video_fps {{ trellis_video_fps | default(15) }} \
+      --trellis_device {{ trellis_device | default('cuda') }} \
+      --trellis_model_id {{ trellis_model_id | default('microsoft/TRELLIS-image-large') }} {% if trellis_obj_ids is defined and trellis_obj_ids %}\
+      --trellis_obj_ids {{ trellis_obj_ids }}{% endif %} \
+      --trellis_max_objects {{ trellis_max_objects | default(0) }} {% if trellis_gpus is defined and trellis_gpus %}\
+      --trellis_gpus {{ trellis_gpus }}{% endif %} \
+      --trellis_doubao_base_dir {{ trellis_doubao_base_dir | default('/root/csz/public-data/CA-1M/by_obj_id/extract_complete_results') }} \
+      --trellis_doubao_output_subdir {{ trellis_doubao_output_subdir | default('output_trellis_imgen') }} \
+      --trellis_doubao_base_seed {{ trellis_doubao_base_seed | default(1) }} {% if trellis_doubao_skip_existing | default(true) %}\
+      --trellis_doubao_skip_existing{% else %}\
+      --trellis_doubao_process_existing{% endif %} \
+      --trellis_doubao_mesh_simplify {{ trellis_doubao_mesh_simplify | default(0.95) }} \
+      --trellis_doubao_texture_size {{ trellis_doubao_texture_size | default(1024) }} \
+      --trellis_doubao_device {{ trellis_doubao_device | default('cuda') }} \
+      --trellis_doubao_model_id {{ trellis_doubao_model_id | default('microsoft/TRELLIS-image-large') }} {% if trellis_doubao_gpus is defined and trellis_doubao_gpus %}\
+      --trellis_doubao_gpus {{ trellis_doubao_gpus }}{% endif %} {% if trellis_doubao_max_tasks is defined and trellis_doubao_max_tasks %}\
+      --trellis_doubao_max_tasks {{ trellis_doubao_max_tasks }}{% endif %} \
+      {% endif %}
+      {% if 'reconviagen' in _stages %}\
+      --reconviagen_scenes_dir {{ reconviagen_scenes_dir | default(extract_to) }} \
+      --reconviagen_seed {{ reconviagen_seed | default(0) }} \
+      --reconviagen_ss_guidance_strength {{ reconviagen_ss_guidance_strength | default(7.5) }} \
+      --reconviagen_ss_sampling_steps {{ reconviagen_ss_sampling_steps | default(30) }} \
+      --reconviagen_slat_guidance_strength {{ reconviagen_slat_guidance_strength | default(3.0) }} \
+      --reconviagen_slat_sampling_steps {{ reconviagen_slat_sampling_steps | default(12) }} \
+      --reconviagen_multiimage_algo {{ reconviagen_multiimage_algo | default('multidiffusion') }} \
+      --reconviagen_refine {{ reconviagen_refine | default('Yes') }} \
+      --reconviagen_registration_num_frames {{ reconviagen_registration_num_frames | default(30) }} \
+      --reconviagen_trellis_stage1_lr {{ reconviagen_trellis_stage1_lr | default(0.1) }} \
+      --reconviagen_trellis_stage1_start_t {{ reconviagen_trellis_stage1_start_t | default(0.6) }} \
+      --reconviagen_trellis_stage2_lr {{ reconviagen_trellis_stage2_lr | default(0.1) }} \
+      --reconviagen_trellis_stage2_start_t {{ reconviagen_trellis_stage2_start_t | default(0.6) }} \
+      --reconviagen_mesh_simplify {{ reconviagen_mesh_simplify | default(0.95) }} \
+      --reconviagen_texture_size {{ reconviagen_texture_size | default(1024) }} \
+      --reconviagen_output_subdir {{ reconviagen_output_subdir | default('output_sr') }} \
+      --reconviagen_image_rel_path {{ reconviagen_image_rel_path | default('masked_image/sam_mask_sam2') }} {% if reconviagen_save_gaussian | default(false) %}\
+      --reconviagen_save_gaussian{% endif %} {% if reconviagen_obj_ids is defined and reconviagen_obj_ids %}\
+      --reconviagen_obj_ids {{ reconviagen_obj_ids }}{% endif %} \
+      --reconviagen_filter_mode {{ reconviagen_filter_mode | default('none') }} \
+      --reconviagen_filter_min_images {{ reconviagen_filter_min_images | default(3) }} \
+      --reconviagen_filter_max_images {{ reconviagen_filter_max_images | default(6) }} \
+      --reconviagen_filter_threshold {{ reconviagen_filter_threshold | default(10) }} \
+      --reconviagen_filter_sample_mode {{ reconviagen_filter_sample_mode | default('uniform') }} {% if reconviagen_filter_seed is defined and reconviagen_filter_seed is not none %}\
+      --reconviagen_filter_seed {{ reconviagen_filter_seed }}{% endif %} \
+      {% endif %}
+      {% if 'center_crop_sr' in _stages %}\
+      --center_crop_sr_scenes_dir {{ center_crop_sr_scenes_dir | default(extract_to) }} \
+      --center_crop_sr_mask_source {{ center_crop_sr_mask_source | default('sam_mask_sam2') }} \
+      --center_crop_sr_resolution {{ center_crop_sr_resolution | default(518) }} {% if center_crop_sr_overwrite | default(true) %}\
+      --center_crop_sr_overwrite{% endif %} \
+      --center_crop_sr_model_name {{ center_crop_sr_model_name | default('RealESRGAN_x4plus') }} \
+      --center_crop_sr_outscale {{ center_crop_sr_outscale | default(4) }} \
+      --center_crop_sr_tile {{ center_crop_sr_tile | default(0) }} \
+      --center_crop_sr_tile_pad {{ center_crop_sr_tile_pad | default(10) }} {% if center_crop_sr_scene_ids is defined and center_crop_sr_scene_ids %}\
+      --center_crop_sr_scene_ids {{ center_crop_sr_scene_ids }}{% endif %} {% if center_crop_sr_obj_ids is defined and center_crop_sr_obj_ids %}\
+      --center_crop_sr_obj_ids {{ center_crop_sr_obj_ids }}{% endif %} \
+      {% endif %}
+      {% if 'to_inpaint' in _stages %}\
+      --to_inpaint_scenes_dir {{ to_inpaint_scenes_dir | default(extract_to) }} \
+      --to_inpaint_out_root {{ to_inpaint_out_root | default('~/public-data/CA-1M/to_inpaint') }} \
+      --to_inpaint_mask_source {{ to_inpaint_mask_source | default('sam_mask_sam2') }} \
+      --to_inpaint_edge_threshold {{ to_inpaint_edge_threshold | default(1) }} \
+      --to_inpaint_occl_ratio_thr {{ to_inpaint_occl_ratio_thr | default(0.65) }} {% if to_inpaint_copy_raw | default(false) %}\
+      --to_inpaint_copy_raw{% endif %}
+      {% if to_inpaint_copy_all | default(true) %}\
+      --to_inpaint_copy_all{% endif %} {% if to_inpaint_vlm_enable | default(true) %}\
+      --to_inpaint_vlm_enable{% endif %} \
+      --to_inpaint_vlm_model_id {{ to_inpaint_vlm_model_id | default('Qwen/Qwen2.5-VL-7B-Instruct') }} \
+      --to_inpaint_vlm_device {{ to_inpaint_vlm_device | default('cuda') }} {% if to_inpaint_vlm_prompt_file is defined and to_inpaint_vlm_prompt_file %}\
+      --to_inpaint_vlm_prompt_file {{ to_inpaint_vlm_prompt_file }}{% endif %} \
+      {% endif %}
+
+      {% if 'inpaint_groundsam' in _stages %}
+      --inpaint_groundsam_to_inpaint_root {{ inpaint_groundsam_to_inpaint_root | default(to_inpaint_out_root | default('~/public-data/CA-1M/to_inpaint')) }} \
+      --inpaint_groundsam_output_subdir {{ inpaint_groundsam_output_subdir | default('occlusion_mask/grounded_sam2_union') }} \
+      --inpaint_groundsam_mask_source {{ inpaint_groundsam_mask_source | default('sam_mask_sam2') }} \
+      --inpaint_groundsam_box_threshold {{ inpaint_groundsam_box_threshold | default(0.30) }} \
+      --inpaint_groundsam_text_threshold {{ inpaint_groundsam_text_threshold | default(0.25) }} \
+      --inpaint_groundsam_device {{ inpaint_groundsam_device | default('cuda') }} {% if inpaint_groundsam_grounded_root is defined and inpaint_groundsam_grounded_root %}\
+      --inpaint_groundsam_grounded_root {{ inpaint_groundsam_grounded_root }}{% endif %} {% if inpaint_groundsam_sam2_config is defined and inpaint_groundsam_sam2_config %}\
+      --inpaint_groundsam_sam2_config {{ inpaint_groundsam_sam2_config }}{% endif %} {% if inpaint_groundsam_sam2_checkpoint is defined and inpaint_groundsam_sam2_checkpoint %}\
+      --inpaint_groundsam_sam2_checkpoint {{ inpaint_groundsam_sam2_checkpoint }}{% endif %} {% if inpaint_groundsam_grounding_config is defined and inpaint_groundsam_grounding_config %}\
+      --inpaint_groundsam_grounding_config {{ inpaint_groundsam_grounding_config }}{% endif %} {% if inpaint_groundsam_grounding_checkpoint is defined and inpaint_groundsam_grounding_checkpoint %}\
+      --inpaint_groundsam_grounding_checkpoint {{ inpaint_groundsam_grounding_checkpoint }}{% endif %} {% if inpaint_groundsam_source_scenes_root is defined and inpaint_groundsam_source_scenes_root %}\
+      --inpaint_groundsam_source_scenes_root {{ inpaint_groundsam_source_scenes_root }}{% endif %} {% if inpaint_groundsam_max_items is defined and inpaint_groundsam_max_items %}\
+      --inpaint_groundsam_max_items {{ inpaint_groundsam_max_items }}{% endif %} {% if inpaint_groundsam_max_scenes is defined and inpaint_groundsam_max_scenes %}\
+      --inpaint_groundsam_max_scenes {{ inpaint_groundsam_max_scenes }}{% endif %} {% if inpaint_groundsam_overwrite | default(false) %}\
+      --inpaint_groundsam_overwrite{% endif %} {% if inpaint_groundsam_visualize | default(false) %}\
+      --inpaint_groundsam_visualize{% endif %} {% if inpaint_groundsam_only_needs | default(false) %}\
+      --inpaint_groundsam_only_needs{% endif %} {% if inpaint_groundsam_only_occlusion | default(false) %}\
+      --inpaint_groundsam_only_occlusion{% endif %} {% if inpaint_groundsam_skip_empty_prompts | default(false) %}\
+      --inpaint_groundsam_skip_empty_prompts{% endif %} {% if inpaint_groundsam_dry_run | default(false) %}\
+      --inpaint_groundsam_dry_run{% endif %} \
+      {% endif %}
+      {% if 'align_scene' in _stages %}\
+      --align_scene_scenes_dir {{ align_scene_scenes_dir | default(extract_to) }} \
+      --align_scene_output_root {{ align_scene_output_root | default('/root/csz/public-data/CA-1M/by_obj_id/aligned_scenes') }} \
+      --align_scene_gpus {{ align_scene_gpus | default('0,1,2,3') }}\
+      {% endif %}
+      
+  args:
+    executable: /bin/bash
+  register: target_check
+  changed_when: false
+  async: 432000  # 120小时超时
+  poll: 30      # 每30秒检查一次

@@ -1,0 +1,379 @@
+from __future__ import annotations
+
+import os
+import shutil
+import tempfile
+import subprocess
+from typing import List, Tuple, Optional, Set
+import sys
+import cv2
+import torch
+
+import numpy as np
+from PIL import Image
+
+from pipeline_utils import get_logger
+
+# Try in-process Real-ESRGAN import once and cache the upsampler to avoid reloads
+_SR_CACHE = {
+    "loaded": False,
+    "root": "/root/csz/code/Real-ESRGAN",
+    "classes": {},  # keys: RealESRGANer, RRDBNet, SRVGGNetCompact, load_file_from_url
+    "upsamplers": {},  # key tuple -> upsampler instance
+}
+
+
+def _try_import_realesrgan(root: Optional[str] = None) -> bool:
+    if _SR_CACHE["loaded"]:
+        return True
+    if root is None:
+        root = _SR_CACHE["root"]
+    try:
+        if root and root not in sys.path:
+            sys.path.insert(0, root)
+        from basicsr.archs.rrdbnet_arch import RRDBNet  # type: ignore
+        from realesrgan import RealESRGANer  # type: ignore
+        from realesrgan.archs.srvgg_arch import SRVGGNetCompact  # type: ignore
+        from basicsr.utils.download_util import load_file_from_url  # type: ignore
+        _SR_CACHE["classes"] = {
+            "RRDBNet": RRDBNet,
+            "RealESRGANer": RealESRGANer,
+            "SRVGGNetCompact": SRVGGNetCompact,
+            "load_file_from_url": load_file_from_url,
+        }
+        _SR_CACHE["loaded"] = True
+        return True
+    except Exception:
+        return False
+
+
+def _get_upsampler(model_name: str,
+                   outscale: int,
+                   tile: int,
+                   tile_pad: int,
+                   gpu_local_id: int) -> Optional[object]:
+    ok = _try_import_realesrgan()
+    if not ok:
+        return None
+    key = (model_name, outscale, tile, tile_pad, gpu_local_id)
+    if key in _SR_CACHE["upsamplers"]:
+        return _SR_CACHE["upsamplers"][key]
+
+    RRDBNet = _SR_CACHE["classes"]["RRDBNet"]
+    RealESRGANer = _SR_CACHE["classes"]["RealESRGANer"]
+    SRVGGNetCompact = _SR_CACHE["classes"]["SRVGGNetCompact"]
+    load_file_from_url = _SR_CACHE["classes"]["load_file_from_url"]
+
+    # mirror inference_realesrgan.py model selection
+    mn = model_name.split('.')[0]
+
+    mn = 'RealESRGAN_x4plus'
+    if mn == 'RealESRGAN_x4plus':
+        model = RRDBNet(num_in_ch=3, num_out_ch=3, num_feat=64, num_block=23, num_grow_ch=32, scale=4)
+        netscale = 4
+        urls = ['https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth']
+    elif mn == 'RealESRNet_x4plus':
+        model = RRDBNet(num_in_ch=3, num_out_ch=3, num_feat=64, num_block=23, num_grow_ch=32, scale=4)
+        netscale = 4
+        urls = ['https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.1/RealESRNet_x4plus.pth']
+    elif mn == 'RealESRGAN_x4plus_anime_6B':
+        model = RRDBNet(num_in_ch=3, num_out_ch=3, num_feat=64, num_block=6, num_grow_ch=32, scale=4)
+        netscale = 4
+        urls = ['https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.2.4/RealESRGAN_x4plus_anime_6B.pth']
+    elif mn == 'RealESRGAN_x2plus':
+        model = RRDBNet(num_in_ch=3, num_out_ch=3, num_feat=64, num_block=23, num_grow_ch=32, scale=2)
+        netscale = 2
+        urls = ['https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth']
+    elif mn == 'realesr-animevideov3':
+        model = SRVGGNetCompact(num_in_ch=3, num_out_ch=3, num_feat=64, num_conv=16, upscale=4, act_type='prelu')
+        netscale = 4
+        urls = ['https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-animevideov3.pth']
+    elif mn == 'realesr-general-x4v3':
+        model = SRVGGNetCompact(num_in_ch=3, num_out_ch=3, num_feat=64, num_conv=32, upscale=4, act_type='prelu')
+        netscale = 4
+        urls = [
+            'https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-wdn-x4v3.pth',
+            'https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-x4v3.pth',
+        ]
+    else:
+        return None
+
+    # prepare model path
+    weights_dir = "/root/csz/code/Real-ESRGAN/weights"
+
+    model_path = os.path.join(weights_dir, mn + '.pth')
+    # print(model_path)
+    # exit()
+    # if not os.path.isfile(model_path):
+    #     # download to weights_dir
+    #     for url in urls:
+    #         model_path = load_file_from_url(url=url, model_dir=weights_dir, progress=True, file_name=None)
+
+    upsampler = RealESRGANer(
+        scale=netscale,
+        model_path=model_path,
+        dni_weight=None,
+        model=model,
+        tile=tile,
+        tile_pad=tile_pad,
+        pre_pad=0,
+        half=True,
+        gpu_id=gpu_local_id,
+    )
+    _SR_CACHE["upsamplers"][key] = upsampler
+    return upsampler
+
+
+def _ensure_dir(path: str) -> None:
+    if not os.path.isdir(path):
+        os.makedirs(path, exist_ok=True)
+
+
+def _list_object_dirs(scene_dir: str) -> List[str]:
+    """Return object directories under a scene (dirs containing 'raw_jpg')."""
+    objs: List[str] = []
+    try:
+        names = sorted(os.listdir(scene_dir))
+    except Exception:
+        return objs
+    for name in names:
+        p = os.path.join(scene_dir, name)
+        if not os.path.isdir(p):
+            continue
+        if os.path.isdir(os.path.join(p, "raw_jpg")):
+            objs.append(p)
+    return objs
+
+
+def _center_align_and_zoom(
+    img: Image.Image,
+    allow_nonblack_bbox: bool = True,
+    fill_ratio: float = 0.95,
+    allow_shrink: bool = False,
+) -> Image.Image:
+    """
+    将非黑像素（或 alpha>0.8）区域对齐到中心，并在不改变最终分辨率的前提下“尽量放大”：
+    - 计算前景 bbox 与画面尺寸 W×H。
+    - 选择缩放系数 s，使 s*bbox 尺寸尽量贴近画面（s = min(W/obj_w, H/obj_h)*fill_ratio）。
+    - 若不允许缩小（默认），则 s = max(1.0, s)。
+    - 将整张图按 s 缩放后，裁取 W×H 的中心对齐窗口（不足处黑色填充）。
+    - 输出 RGB，尺寸与输入一致。
+    """
+    mode_rgba = (img.mode == "RGBA")
+    arr = np.array(img)
+
+    mask = None
+    if mode_rgba and arr.ndim == 3 and arr.shape[2] == 4:
+        alpha = arr[..., 3]
+        if not np.all(alpha == 255):
+            mask = alpha > int(0.8 * 255)
+    if mask is None and allow_nonblack_bbox:
+        rgb = arr[..., :3] if arr.ndim == 3 else arr
+        mask = np.any(rgb > 8, axis=-1)
+
+    H, W = arr.shape[:2]
+    if mask is None or mask.sum() == 0:
+        # 无法定位前景，直接返回原图（不改变大小/模式）
+        return img.convert("RGB") if mode_rgba else img
+
+    ys, xs = np.where(mask)
+    x_min, x_max = int(xs.min()), int(xs.max())
+    y_min, y_max = int(ys.min()), int(ys.max())
+    obj_w = max(1, x_max - x_min + 1)
+    obj_h = max(1, y_max - y_min + 1)
+
+    # 目标放大系数
+    s_fit = min(W / float(obj_w), H / float(obj_h)) * float(fill_ratio)
+    s = max(1.0, s_fit) if not allow_shrink else max(1e-6, s_fit)
+
+    # 缩放整张图
+    new_w = max(1, int(round(W * s)))
+    new_h = max(1, int(round(H * s)))
+    if mode_rgba:
+        scaled_rgba = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
+        scaled_rgb = scaled_rgba.convert("RGB")
+        scaled_a = scaled_rgba.split()[3]
+    else:
+        scaled_rgb = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
+        scaled_a = None
+
+    # 计算缩放后前景中心坐标（相对于缩放后的图）
+    cx = 0.5 * (x_min + x_max)
+    cy = 0.5 * (y_min + y_max)
+    icx = (W - 1) * 0.5
+    icy = (H - 1) * 0.5
+    scx = s * cx
+    scy = s * cy
+
+    # 将缩放图粘贴到 W×H 画布，使前景中心与画面中心对齐
+    ox = int(round(icx - scx))
+    oy = int(round(icy - scy))
+    canvas = Image.new("RGB", (W, H), (0, 0, 0))
+    if scaled_a is not None:
+        canvas.paste(scaled_rgb, (ox, oy), mask=scaled_a)
+    else:
+        canvas.paste(scaled_rgb, (ox, oy))
+    return canvas
+
+
+def _iter_images(dir_path: str) -> List[str]:
+    if not os.path.isdir(dir_path):
+        return []
+    exts = (".png", ".jpg", ".jpeg", ".webp")
+    names = sorted([n for n in os.listdir(dir_path) if n.lower().endswith(exts)])
+    return [os.path.join(dir_path, n) for n in names]
+
+
+def _run_realesrgan(input_dir: str,
+                    output_dir: str,
+                    model_name: str = "RealESRGAN_x4plus",
+                    outscale: int = 4,
+                    tile: int = 0,
+                    tile_pad: int = 10,
+                    gpu_local_id: int = 0,
+                    alpha_upsampler: str = "realesrgan",
+                    only_basenames: Optional[Set[str]] = None) -> None:
+    """Prefer in-process SR with cached model; fallback to CLI if import fails."""
+    if not os.path.isdir(input_dir):
+        return
+    _ensure_dir(output_dir)
+
+    # /root/csz/code/Real-ESRGAN/weights
+    upsampler = _get_upsampler(model_name, outscale, tile, tile_pad, gpu_local_id)
+    # if upsampler is None:
+    #     # 强制走 Python in-process 模式，避免频繁子进程开销
+    #     raise RuntimeError("RealESRGAN Python modules not available; install and import to avoid CLI slowdowns.")
+
+    # process each image in directory
+    for ip in _iter_images(input_dir):
+        # 若设置了只处理的基名集合，则跳过不在集合内的文件
+        if only_basenames is not None:
+            try:
+                bn = os.path.splitext(os.path.basename(ip))[0]
+                if bn not in only_basenames:
+                    continue
+            except Exception:
+                continue
+        try:
+            img = cv2.imread(ip, cv2.IMREAD_UNCHANGED)
+            if img is None:
+                continue
+            imgname, ext = os.path.splitext(os.path.basename(ip))
+            # detect RGBA
+            img_mode = 'RGBA' if (len(img.shape) == 3 and img.shape[2] == 4) else None
+            output, _ = upsampler.enhance(img, outscale=outscale)
+            # ext policy
+            if img_mode == 'RGBA':
+                ext_out = 'png'
+            else:
+                ext_out = ext[1:] if len(ext) > 1 else 'png'
+            # 不再添加 "_out" 后缀，保持与输入同名
+            save_path = os.path.join(output_dir, f"{imgname}.{ext_out}")
+            cv2.imwrite(save_path, output)
+        except Exception:
+            continue
+
+
+def run_center_crop_sr_for_scene(
+    scene_dir: str,
+    masked_rel_path: str = os.path.join("masked_image", "sam_mask_sam2"),
+    raw_subdir: str = "raw_jpg",
+    resolution: int = 518,
+    overwrite: bool = True,
+    realesrgan_model_name: str = "RealESRGAN_x4plus",
+    realesrgan_outscale: int = 4,
+    realesrgan_tile: int = 0,
+    realesrgan_tile_pad: int = 10,
+    gpu_local_id: int = 0,
+    only_obj_ids: Optional[Set[str]] = None,
+) -> Tuple[int, int]:
+    """
+    For a given scene directory, process each object directory:
+      - center/object crop (保持长宽比，不填充正方形) images in <obj>/<masked_rel_path>
+      - save to <obj>/center_crop/...
+      - run Real-ESRGAN on the cropped masked directory, save to <obj>/center_crop_sr/...
+
+    Note: raw_jpg no longer processed in this stage.
+
+    Returns: (num_cropped, num_sr)
+    """
+    logger = get_logger("center_crop_sr")
+    obj_dirs = _list_object_dirs(scene_dir)
+    if only_obj_ids:
+        # object dir name is the last segment; filter accordingly
+        obj_dirs = [p for p in obj_dirs if os.path.basename(p) in only_obj_ids]
+    cropped_count = 0
+    sr_count = 0
+    logger.info("center_crop_sr scene=%s objects=%d", scene_dir, int(len(obj_dirs)))
+
+    for obj_dir in obj_dirs:
+        masked_dir = os.path.join(obj_dir, masked_rel_path)
+
+        # Output dirs（raw 不再做 center crop，仅做 SR）
+        cc_root = os.path.join(obj_dir, "center_crop")
+        out_masked_dir = os.path.join(cc_root, masked_rel_path)
+
+        sr_root = os.path.join(obj_dir, "center_crop_sr")
+        sr_masked_dir = os.path.join(sr_root, masked_rel_path)
+        if os.path.isdir(cc_root):
+            shutil.rmtree(cc_root, ignore_errors=True)
+        if os.path.isdir(sr_root):
+            shutil.rmtree(sr_root, ignore_errors=True)
+
+        # make dir
+        os.mkdir(cc_root)
+        os.mkdir(sr_root)
+        os.makedirs(out_masked_dir)
+        os.makedirs(sr_masked_dir)
+
+        # Center align + zoom masked images（不改分辨率，尽量放大并居中）
+        masked_paths = _iter_images(masked_dir)
+        # 记录 masked 的基名（无扩展名），用于筛选对应 raw
+        masked_id_set = set(os.path.splitext(os.path.basename(p))[0] for p in masked_paths)
+
+        for ip in masked_paths:
+            img = Image.open(ip).convert("RGBA") if ip.lower().endswith(".png") else Image.open(ip).convert("RGB")
+            centered = _center_align_and_zoom(img, allow_nonblack_bbox=True, fill_ratio=0.95, allow_shrink=False)
+            op = os.path.join(out_masked_dir, os.path.basename(ip))
+            centered.save(op)
+            cropped_count += 1
+
+
+        # Run Real-ESRGAN on the two cropped dirs (if not empty)
+        if len(_iter_images(out_masked_dir)) > 0:
+            try:
+                _run_realesrgan(
+                    input_dir=out_masked_dir,
+                    output_dir=sr_masked_dir,
+                    model_name=realesrgan_model_name,
+                    outscale=realesrgan_outscale,
+                    tile=realesrgan_tile,
+                    tile_pad=realesrgan_tile_pad,
+                    gpu_local_id=gpu_local_id,
+                    alpha_upsampler="realesrgan",
+                )
+                sr_count += len(_iter_images(out_masked_dir))
+            except Exception as e:
+                logger.warning("realesrgan masked_dir failed: %s", str(e))
+
+    return cropped_count, sr_count
+
+
+def main():
+    run_center_crop_sr_for_scene(
+        scene_dir= "/root/csz/public-data/CA-1M/by_obj_id/train_scenes/42444503",
+        masked_rel_path= os.path.join("masked_image", "sam_mask_sam2"),
+        raw_subdir = "raw_jpg",
+        resolution = 518,
+        overwrite = True,
+        realesrgan_model_name = "RealESRGAN_x4plus",
+        realesrgan_outscale = 4,
+        realesrgan_tile = 0,
+        realesrgan_tile_pad = 10,
+        gpu_local_id=  0,
+        only_obj_ids= None,
+    )
+
+
+if __name__ == '__main__':
+    main()

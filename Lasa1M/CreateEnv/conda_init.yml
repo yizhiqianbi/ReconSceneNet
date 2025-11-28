@@ -1,0 +1,70 @@
+- hosts: targets
+  gather_facts: false
+  vars:
+    conda_root: "/root/csz/code/Base"
+    shell_name: "bash"
+    env_yml: "{{ /root/csz/code/Lasa1M/PreProcess/ansible/environment.yml }}"
+    env_name: "LASA1M"
+
+  tasks:
+    - name: Ensure conda exists
+      stat:
+        path: "{{ conda_root }}/bin/conda"
+      register: conda_bin
+
+    - name: Fail when conda not found
+      fail:
+        msg: "conda not found at {{ conda_root }}/bin/conda"
+      when: not conda_bin.stat.exists
+
+    # - name: Remove old conda initialize block in .bashrc (idempotent)
+    #   lineinfile:
+    #     path: "{{ /root/csz/code/.bashrc"
+    #     state: absent
+    #     regexp: "# >>> conda initialize >>>|# <<< conda initialize <<<"
+    #   check_mode: no
+    #   ignore_errors: yes
+
+    - name: Conda init for user shell
+      shell: "{{ conda_root }}/bin/conda init {{ shell_name }} || true"
+      args:
+        executable: /bin/bash
+
+    - name: Inject current session
+      shell: |
+        set -e
+        eval "$({{ conda_root }}/bin/conda shell.{{ shell_name }} hook 2>/dev/null)" || \
+        { [ -f "{{ conda_root }}/etc/profile.d/conda.sh" ] && source "{{ conda_root }}/etc/profile.d/conda.sh"; }
+        which conda || true
+        conda --version || true
+      args:
+        executable: /bin/bash
+
+    - name: Basic conda configs
+      shell: |
+        set -e
+        eval "$({{ conda_root }}/bin/conda shell.{{ shell_name }} hook)"
+        conda config --set auto_activate_base true || true
+        conda config --add channels conda-forge || true
+        conda config --set channel_priority flexible || true
+      args:
+        executable: /bin/bash
+
+    - name: Create/Update LASA1M env when env.yml exists
+      shell: |
+        set -e
+        eval "$({{ conda_root }}/bin/conda shell.{{ shell_name }} hook)"
+        if [ -f "{{ env_yml }}" ]; then
+          if conda env list | awk '{print $1}' | grep -qx "{{ env_name }}"; then
+            conda activate {{ env_name }}
+            conda env update -f "{{ env_yml }}" --prune
+          else
+            conda env create -f "{{ env_yml }}" -n "{{ env_name }}"
+            conda activate {{ env_name }}
+          fi
+        fi
+        conda info --envs || true
+      args:
+        executable: /bin/bash
+
+
